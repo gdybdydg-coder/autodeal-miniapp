@@ -143,6 +143,9 @@ def test_existing_daily_schedule_migration_respects_kyiv_dst(daily):
         row = db.get(TariffReminderSchedule, reminders.ID)
         row.last_campaign_id = reminders.PREFIX + "2026-10-24"
         row.next_run_at = at("2026-10-25T09:00:00+02:00")
+        # Simulate a pre-migration daily schedule. Fresh schedules already
+        # carry the current cadence marker and must not be migrated again.
+        row.last_result = {"status": "complete"}
     now = at("2026-10-24T10:00:00+03:00")
     assert reminders.initialize(engine, settings, now) == "enabled"
     assert snapshot(engine, settings, now)["next_run_at"] == at("2026-10-26T09:00:00+02:00")
