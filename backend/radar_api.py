@@ -16,7 +16,9 @@ def install(app, engine, identity):
 
     @app.get("/api/radars/catalog")
     def catalog(brand_id: int | None = Query(default=None,gt=0),uid=Depends(identity)):
-        with Session(engine) as db:
+        # Catalog reads can perform a small, local-only legacy fuel backfill.
+        # Commit it so the following create/edit request sees the same IDs.
+        with Session(engine) as db,db.begin():
             if brand_id is not None and db.get(BrandCatalog,brand_id) is None:
                 raise service.RadarError(404,"brand_not_found","Марку не знайдено в довіднику AUTO.RIA.")
             result=radar_catalog.view(db,brand_id)
