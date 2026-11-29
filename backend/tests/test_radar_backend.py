@@ -206,6 +206,12 @@ def test_fuel_choices_are_catalogued_and_saved_per_radar(radar_db):
     catalog=client.get("/api/radars/catalog").json()["fuel_types"]
     assert {item["id"] for item in catalog} >= {1,2,3,4,5,6,8,10}
     first=add(client,fuel_ids=[1,6])
+    # Fuel selection is persisted for the client but never narrows AUTO.RIA
+    # discovery; all source candidates must still reach the client.
+    from backend.models import Filters
+    with Session(radar_db[0]) as db:
+        source_search=db.scalar(select(Search).join(RadarSearch).where(RadarSearch.radar_id==first["id"]))
+        assert Filters.model_validate(source_search.filters).fuel == []
     second=add(client,name="Без обмеження")
     assert first["fuel_ids"]==[1,6]
     assert first["fuel_types"]==["Бензин","Електро"]
@@ -216,6 +222,24 @@ def test_fuel_choices_are_catalogued_and_saved_per_radar(radar_db):
     unchanged=next(r for r in client.get("/api/radars").json()["radars"] if r["id"]==second["id"])
     assert unchanged["fuel_ids"]==[]
 
+
+
+def test_existing_partial_fuel_catalog_is_repaired_before_catalog_and_save(radar_db):
+    engine,client=radar_db
+    # Simulate a deployment that recorded the Radar migration before the
+    # complete fuel dictionary had been backfilled.
+    with Session(engine) as db,db.begin():
+        db.query(FuelCatalog).filter(FuelCatalog.id != 1).delete(synchronize_session=False)
+    catalog=client.get("/api/radars/catalog")
+    assert catalog.status_code==200
+    assert {item["id"] for item in catalog.json()["fuel_types"]} >= {1,2,3,4,5,6,8,10}
+    # Also exercise the direct-save path: it must repair the catalog even when
+    # the user submits a valid choice without first requesting the catalog.
+    with Session(engine) as db,db.begin():
+        db.query(FuelCatalog).filter(FuelCatalog.id != 1).delete(synchronize_session=False)
+    saved=add(client,fuel_ids=[10])
+    assert saved["fuel_ids"] == [10]
+    assert saved["fuel_types"] == ["Гібрид (PHEV)"]
 
 
 def test_create_retry_is_idempotent_and_key_cannot_change_payload(radar_db):

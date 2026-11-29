@@ -125,12 +125,26 @@ def import_existing_cache(db):
         import_catalog(db, json.loads(SEED_PATH.read_text(encoding="utf-8")))
 
 
+def ensure_fuel_catalog(db):
+    """Repair/extend the fuel dictionary on already-migrated deployments.
+
+    The Radar schema migration is intentionally one-shot. Fuel choices were
+    added after some installations had already recorded that migration marker,
+    so relying on import_existing_cache() alone leaves their new table empty or
+    incomplete. Reconcile the bundled fallback and any previously cached
+    official AUTO.RIA dictionary whenever the catalog is read or validated.
+    """
+    cached = db.get(SourceCache, dictionary_key("type"))
+    import_catalog(db, {"fuels": FUEL_SEED})
+    if cached:
+        official = _items(cached.payload)
+        if official:
+            import_catalog(db, {"fuels": official})
+
+
 def view(db, brand_id=None):
-    # Existing deployments may already have the original Radar migration marker.
-    # create_all adds the new tables, while this lazy seed fills their initial catalog.
-    if db.scalar(select(FuelCatalog.id).limit(1)) is None:
-        cached = db.get(SourceCache, dictionary_key("type"))
-        import_catalog(db, {"fuels": _items(cached.payload) if cached else FUEL_SEED})
+    # This is repeatable and local-only: it never spends AUTO.RIA API quota.
+    ensure_fuel_catalog(db)
     ranks, order = brand_popularity()
     brands = [{"id": row.id, "name": row.name, "models_available": row.models_available}
               for row in db.scalars(select(BrandCatalog).order_by(BrandCatalog.name))]

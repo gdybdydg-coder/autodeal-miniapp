@@ -93,9 +93,12 @@ def sync_radar(db, radar):
     for brand in selections:
         models = brand["models"] or [{"model_id": None, "name": ""}]
         for model in models:
+            # Fuel is a presentation/client-side preference only. Always
+            # discover the full AUTO.RIA candidate set so an optional fuel
+            # label missing from a fresh listing cannot hide that listing.
             filters = Filters(brand=brand["brand_name"], model=model["name"], region=regions,
                 price={"from": low, "to": upper}, year={"from": radar.year_from, "to": radar.year_to},
-                fuel=data["fuel_types"], onlyDeals=True, minDiscount=float(radar.min_profit))
+                fuel=[], onlyDeals=True, minDiscount=float(radar.min_profit))
             fingerprint = hashlib.sha256(("radar:" + radar.id + ":" + str(brand["brand_id"]) + ":"
                 + str(model["model_id"]) + ":" + filters.fingerprint()).encode()).hexdigest()
             row = Search(user_id=radar.user_id, name=radar.name, filters=filters.canonical(),
