@@ -120,6 +120,10 @@ def owned(db, uid, radar_id, revision=None):
 
 
 def validate_catalog(db, payload):
+    # Fuel catalog backfill must also run for direct create/edit requests that
+    # arrive before the client has opened the catalog endpoint on this worker.
+    from .radar_catalog import ensure_fuel_catalog
+    ensure_fuel_catalog(db)
     brands = {b.brand_id for b in payload.brands}
     valid = set(db.scalars(select(BrandCatalog.id).where(BrandCatalog.id.in_(brands))))
     if brands != valid:
