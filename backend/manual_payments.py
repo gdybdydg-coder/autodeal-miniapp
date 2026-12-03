@@ -513,7 +513,8 @@ async def run_notices(engine, settings, stop):
                 await asyncio.to_thread(manual_repeat_notice.log_progress, engine, repeat_outcome, settings)
                 next_progress = time.monotonic() + 30
         except Exception:
-            logging.getLogger(__name__).error("Manual notice delivery unavailable; durable state retained")
+            logging.getLogger(__name__).exception(
+                "Manual notice delivery unavailable; durable state retained")
         # Reuse this executor, but an unrelated legacy campaign failure must not
         # suppress the new schedule. Service/payment outboxes always run first.
         try:
@@ -522,7 +523,8 @@ async def run_notices(engine, settings, stop):
                 await asyncio.to_thread(tariff_reminders.log_progress, engine, settings, daily_outcome)
                 next_daily_progress = time.monotonic() + 30
         except Exception:
-            logging.getLogger(__name__).error("Daily tariff reminder check unavailable; durable state retained")
+            logging.getLogger(__name__).exception(
+                "Daily tariff reminder check unavailable; durable state retained")
         try:
             await asyncio.wait_for(stop.wait(), timeout=1)
         except asyncio.TimeoutError:
