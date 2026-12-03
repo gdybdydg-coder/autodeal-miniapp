@@ -160,7 +160,7 @@ def initialize(engine, settings, now=None):
             # Older releases installed an unavailable checkout as enabled=False.
             # Recover that automatic state once checkout becomes ready, but never
             # override an administrator's explicit toggle.
-            if not row.enabled and row.admin_update_id < 0 and readiness(db, settings):
+            if not row.enabled and row.admin_update_id == -1 and readiness(db, settings):
                 future = next_morning(now)
                 row.enabled = True
                 row.first_run_at = row.next_run_at = future
@@ -274,6 +274,13 @@ def set_enabled(engine, settings, actor, enabled, now, *, update_id=None):
         row.enabled = enabled
         if update_id is not None:
             row.admin_update_id = update_id
+        elif not enabled:
+            # Negative sentinel distinguishes an explicit internal/admin stop
+            # from an automatic startup disable when no Telegram update ID is
+            # available (tests and trusted internal callers).
+            row.admin_update_id = -2
+        elif row.admin_update_id == -2:
+            row.admin_update_id = -1
         if not enabled:
             for campaign in db.scalars(select(BillingCampaign).where(
                     BillingCampaign.id.startswith(PREFIX), BillingCampaign.status == "running")):
@@ -342,7 +349,7 @@ def tick(engine, settings, request, now=None, *, clock=None):
             # example, after the owner updates billing settings). Recover the
             # automatic startup-disabled state on the next worker tick, but
             # preserve any explicit administrator off action.
-            if schedule.admin_update_id < 0 and readiness(db, settings):
+            if schedule.admin_update_id == -1 and readiness(db, settings):
                 future = next_morning(now)
                 schedule.enabled = True
                 schedule.first_run_at = schedule.next_run_at = future
