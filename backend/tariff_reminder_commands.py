@@ -37,6 +37,22 @@ def _admin_card(uid, data):
              "Наступний запуск: " + escape(str(data.get("next_run_kyiv") or "не запланований")),
              "Придатних отримувачів зараз: " + _number(data.get("eligible_recipients")),
              "Кількість перевіряється знову перед запуском і надсиланням."]
+    blockers = data.get("readiness_reasons") or []
+    blocker_labels = {
+        "manual_payment_review_disabled": "Вимкнено перевірку платежів",
+        "manual_payment_notices_disabled": "Вимкнено фоновий виконавець нагадувань",
+        "owner_configuration_unavailable": "Не підтверджено конфігурацію адміністратора",
+        "bot_token_missing": "Не налаштовано токен Telegram-бота",
+        "billing_control_missing": "Не знайдено налаштування білінгу",
+        "billing_enforcement_disabled": "Не ввімкнено обов'язкову підписку",
+        "public_payment_creation_disabled": "Заборонено створення публічних оплат",
+        "billing_sales_disabled": "Продажі вимкнено в налаштуваннях білінгу",
+        "billing_offer_invalid": "Тариф у базі не збігається з активною пропозицією",
+        "recipient_profile_unavailable": "Не налаштовано коректні реквізити отримувача",
+    }
+    if blockers:
+        lines.append("Причини блокування запуску:\\n" + "\\n".join(
+            blocker_labels.get(reason, reason) for reason in blockers))
     cohort = data.get("audience") or {}
     created = cohort.get("created_only")
     if isinstance(created, dict):
