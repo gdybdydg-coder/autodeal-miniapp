@@ -700,3 +700,27 @@ def test_admin_disabled_schedule_is_not_auto_reenabled_on_restart(daily):
     with Session(engine) as db:
         row = db.get(TariffReminderSchedule, reminders.ID)
         assert row.enabled is False and row.admin_update_id == 100
+
+
+def test_disabled_startup_schedule_recovers_on_worker_tick(daily):
+    engine, settings, _ = daily
+    with Session(engine) as db, db.begin():
+        row = db.get(TariffReminderSchedule, reminders.ID)
+        row.enabled = False
+        row.admin_update_id = -1
+    recovered_at = MORNING + 3600
+    assert reminders.tick(engine, settings, no_send, recovered_at) == "scheduled"
+    data = snapshot(engine, settings, recovered_at)
+    assert data["enabled"] is True
+    assert data["next_run_at"] == at("2026-10-04T09:00:00+03:00")
+    assert data["last_result"]["status"] == "auto_enabled_after_checkout_ready"
+
+
+def test_worker_tick_never_overrides_explicit_admin_disable(daily):
+    engine, settings, _ = daily
+    with Session(engine) as db, db.begin():
+        row = db.get(TariffReminderSchedule, reminders.ID)
+        row.enabled = False
+        row.admin_update_id = 100
+    assert reminders.tick(engine, settings, no_send, MORNING + 3600) == "disabled"
+    assert snapshot(engine, settings, MORNING + 3600)["enabled"] is False
