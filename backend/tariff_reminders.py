@@ -338,7 +338,21 @@ def tick(engine, settings, request, now=None, *, clock=None):
                 BillingCampaign.status == "running", BillingCampaign.deadline <= now)):
             finish(db, schedule, previous, now, "expired", "morning_window_closed")
         if not schedule.enabled:
-            return "disabled"
+            # Checkout can become ready while the process is running (for
+            # example, after the owner updates billing settings). Recover the
+            # automatic startup-disabled state on the next worker tick, but
+            # preserve any explicit administrator off action.
+            if schedule.admin_update_id < 0 and readiness(db, settings):
+                future = next_morning(now)
+                schedule.enabled = True
+                schedule.first_run_at = schedule.next_run_at = future
+                schedule.last_result = {
+                    "status": "auto_enabled_after_checkout_ready",
+                    "cadence_version": CADENCE_VERSION,
+                    "auto_enabled_at": now,
+                }
+            else:
+                return "disabled"
         start, end = bounds(now)
         if now >= schedule.next_run_at:
             scheduled_day = datetime.fromtimestamp(schedule.next_run_at, ZONE).date()
