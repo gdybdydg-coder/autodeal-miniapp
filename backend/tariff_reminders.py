@@ -99,17 +99,41 @@ def configured(settings):
             and billing.verified_admin(settings) and bool(settings.bot_token))
 
 
-def readiness(db, settings):
-    if not configured(settings):
-        return False
+def readiness_reasons(db, settings):
+    """Return actionable blockers for the subscription-reminder campaign.
+
+    Keep checkout readiness explicit so a previously unavailable schedule can
+    recover automatically without overriding an administrator's opt-out.
+    """
+    reasons = []
+    if not settings.manual_payment_review_enabled:
+        reasons.append("manual_payment_review_disabled")
+    if not settings.manual_payment_notices_enabled:
+        reasons.append("manual_payment_notices_disabled")
+    if not billing.verified_admin(settings):
+        reasons.append("owner_configuration_unavailable")
+    if not settings.bot_token:
+        reasons.append("bot_token_missing")
+
     ctrl = billing.control(db)
-    if not ctrl or not ctrl.enforce:
-        return False
-    try:
-        manual_checkout.require_sales(db)
-        return True
-    except manual_payments.ReviewError:
-        return False
+    if not ctrl:
+        reasons.append("billing_control_missing")
+        return reasons
+    if not ctrl.enforce:
+        reasons.append("billing_enforcement_disabled")
+    if not manual_payments.public_creation_allowed():
+        reasons.append("public_payment_creation_disabled")
+    if not ctrl.sales:
+        reasons.append("billing_sales_disabled")
+    if not manual_checkout.offer_valid(ctrl.offer):
+        reasons.append("billing_offer_invalid")
+    if manual_checkout.subscription_preview.receiving_profile() is None:
+        reasons.append("recipient_profile_unavailable")
+    return reasons
+
+
+def readiness(db, settings):
+    return not readiness_reasons(db, settings)
 
 
 def initialize(engine, settings, now=None):
@@ -133,6 +157,17 @@ def initialize(engine, settings, now=None):
             db.add(row)
         else:
             metadata = dict(row.last_result) if isinstance(row.last_result, dict) else {}
+            # Older releases installed an unavailable checkout as enabled=False.
+            # Recover that automatic state once checkout becomes ready, but never
+            # override an administrator's explicit toggle.
+            if not row.enabled and row.admin_update_id == -1 and readiness(db, settings):
+                future = next_morning(now)
+                row.enabled = True
+                row.first_run_at = row.next_run_at = future
+                metadata.update(status="auto_enabled_after_checkout_ready",
+                                cadence_version=CADENCE_VERSION,
+                                auto_enabled_at=now)
+                row.last_result = metadata
             if metadata.get("cadence_version", 0) < CADENCE_VERSION:
                 # The old daily worker persisted the most recent campaign date.
                 # Anchor the new cadence to that date, not the old next_run_at
@@ -199,6 +234,7 @@ def snapshot(db, settings, now):
             "last_result": result(db, current, now) if current else (row.last_result if row else {}),
             "heartbeat": row.heartbeat if row else None,
             "checkout_ready": readiness(db, settings),
+            "readiness_reasons": readiness_reasons(db, settings),
             "execution": "existing backend manual-payment notice executor"}
 
 
@@ -238,6 +274,13 @@ def set_enabled(engine, settings, actor, enabled, now, *, update_id=None):
         row.enabled = enabled
         if update_id is not None:
             row.admin_update_id = update_id
+        elif not enabled:
+            # Negative sentinel distinguishes an explicit internal/admin stop
+            # from an automatic startup disable when no Telegram update ID is
+            # available (tests and trusted internal callers).
+            row.admin_update_id = -2
+        elif row.admin_update_id == -2:
+            row.admin_update_id = -1
         if not enabled:
             for campaign in db.scalars(select(BillingCampaign).where(
                     BillingCampaign.id.startswith(PREFIX), BillingCampaign.status == "running")):
@@ -302,7 +345,21 @@ def tick(engine, settings, request, now=None, *, clock=None):
                 BillingCampaign.status == "running", BillingCampaign.deadline <= now)):
             finish(db, schedule, previous, now, "expired", "morning_window_closed")
         if not schedule.enabled:
-            return "disabled"
+            # Checkout can become ready while the process is running (for
+            # example, after the owner updates billing settings). Recover the
+            # automatic startup-disabled state on the next worker tick, but
+            # preserve any explicit administrator off action.
+            if schedule.admin_update_id == -1 and readiness(db, settings):
+                future = next_morning(now)
+                schedule.enabled = True
+                schedule.first_run_at = schedule.next_run_at = future
+                schedule.last_result = {
+                    "status": "auto_enabled_after_checkout_ready",
+                    "cadence_version": CADENCE_VERSION,
+                    "auto_enabled_at": now,
+                }
+            else:
+                return "disabled"
         start, end = bounds(now)
         if now >= schedule.next_run_at:
             scheduled_day = datetime.fromtimestamp(schedule.next_run_at, ZONE).date()

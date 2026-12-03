@@ -661,3 +661,66 @@ def test_no_auto_ria_search_valuation_or_paid_quota_use(daily, monkeypatch):
         assert not paid_calls and len(sent) == 1
     finally:
         event.remove(engine, "before_cursor_execute", forbid_paid_query)
+
+
+def test_unavailable_checkout_is_reported_with_specific_reasons(daily, monkeypatch):
+    engine, settings, _ = daily
+    monkeypatch.setattr(manual_checkout, "offer_valid", lambda offer: False)
+    with Session(engine) as db:
+        data = reminders.snapshot(db, settings, MORNING)
+    assert data["checkout_ready"] is False
+    assert "billing_offer_invalid" in data["readiness_reasons"]
+
+
+def test_initially_unavailable_schedule_auto_recovers_when_checkout_is_ready(bank, monkeypatch):
+    engine, settings, _ = bank
+    settings = replace(settings, manual_payment_notices_enabled=True)
+    with Session(engine) as db, db.begin():
+        billing.control(db, lock=True).enforce = True
+    original = manual_checkout.subscription_preview.receiving_profile
+    monkeypatch.setattr(manual_checkout.subscription_preview, "receiving_profile", lambda: None)
+    assert reminders.initialize(engine, settings, BEFORE) == "disabled"
+    with Session(engine) as db:
+        row = db.get(TariffReminderSchedule, reminders.ID)
+        assert row.enabled is False and row.admin_update_id == -1
+        assert row.last_result["status"] == "checkout_unavailable"
+    monkeypatch.setattr(manual_checkout.subscription_preview, "receiving_profile", original)
+    recovered_at = MORNING + 3600
+    assert reminders.initialize(engine, settings, recovered_at) == "enabled"
+    data = snapshot(engine, settings, recovered_at)
+    assert data["enabled"] is True
+    assert data["next_run_at"] == at("2026-10-04T09:00:00+03:00")
+    assert data["last_result"]["status"] == "auto_enabled_after_checkout_ready"
+
+
+def test_admin_disabled_schedule_is_not_auto_reenabled_on_restart(daily):
+    engine, settings, _ = daily
+    reminders.set_enabled(engine, settings, ADMIN, False, MORNING, update_id=100)
+    assert reminders.initialize(engine, settings, MORNING+3600) == "disabled"
+    with Session(engine) as db:
+        row = db.get(TariffReminderSchedule, reminders.ID)
+        assert row.enabled is False and row.admin_update_id == 100
+
+
+def test_disabled_startup_schedule_recovers_on_worker_tick(daily):
+    engine, settings, _ = daily
+    with Session(engine) as db, db.begin():
+        row = db.get(TariffReminderSchedule, reminders.ID)
+        row.enabled = False
+        row.admin_update_id = -1
+    recovered_at = MORNING + 3600
+    assert reminders.tick(engine, settings, no_send, recovered_at) == "scheduled"
+    data = snapshot(engine, settings, recovered_at)
+    assert data["enabled"] is True
+    assert data["next_run_at"] == at("2026-10-04T09:00:00+03:00")
+    assert data["last_result"]["status"] == "auto_enabled_after_checkout_ready"
+
+
+def test_worker_tick_never_overrides_explicit_admin_disable(daily):
+    engine, settings, _ = daily
+    with Session(engine) as db, db.begin():
+        row = db.get(TariffReminderSchedule, reminders.ID)
+        row.enabled = False
+        row.admin_update_id = 100
+    assert reminders.tick(engine, settings, no_send, MORNING + 3600) == "disabled"
+    assert snapshot(engine, settings, MORNING + 3600)["enabled"] is False
